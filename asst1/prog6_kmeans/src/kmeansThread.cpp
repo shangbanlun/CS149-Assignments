@@ -1,8 +1,10 @@
 #include <algorithm>
+#include <iostream>
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <thread>
+#include <string>
 
 #include "CycleTimer.h"
 
@@ -18,6 +20,9 @@ typedef struct
 	double *clusterCentroids;	// * (K x N)
 	int *clusterAssignments;	// * (M)
 	double *currCost;    // * 
+	int threadIndex;
+	int mThread;
+	int mStart, mEnd;
 	int M, N, K;
 } WorkerArgs;
 
@@ -70,26 +75,26 @@ double dist(double *x, double *y, int nDim)
  */
 void computeAssignments(WorkerArgs *const args)
 {
-	double *minDist = new double[args->M];	// * minDist for points.
+	double *minDist = new double[args->mThread];	// * minDist for points.
 
 	// Initialize arrays
-	for (int m = 0; m < args->M; m++)
+	for (int m = 0; m < args->mThread; m++)
 	{
 		minDist[m] = 1e30;
-		args->clusterAssignments[m] = -1;
+		args->clusterAssignments[args->mStart, m] = -1;
 	}
 
 	// Assign datapoints to closest centroids
 	for (int k = args->start; k < args->end; k++)
 	{
-		for (int m = 0; m < args->M; m++)
+		for (int m = 0; m < args->mThread; m++)
 		{
-			double d = dist(&args->data[m * args->N],
+			double d = dist(&args->data[(args->mStart + m) * args->N],
 							&args->clusterCentroids[k * args->N], args->N);
 			if (d < minDist[m])
 			{
 				minDist[m] = d;
-				args->clusterAssignments[m] = k;
+				args->clusterAssignments[args->mStart + m] = k;
 			}
 		}
 	}
@@ -97,15 +102,50 @@ void computeAssignments(WorkerArgs *const args)
 	free(minDist);
 }
 
+
+void computeAssignmentsThread(WorkerArgs *const workArgsList, const int &numThread)
+{
+	std::thread workers[numThread];
+	for (int i = 1; i < numThread; ++i)
+	{
+		workers[i] = std::thread(computeAssignments, &workArgsList[i]);
+	}
+	computeAssignments(&workArgsList[0]);
+
+	for (int i = 1; i < numThread; ++i)
+	{
+		workers[i].join();
+	}
+}
+
+
+
 /**
  * Given the cluster assignments, computes the new centroid locations for
  * each cluster.
  */
-void computeCentroids(WorkerArgs *const args)
+void computeCentroids(WorkerArgs *const args, int *counts)
 {
+	// Sum up contributions from assigned examples
+	for (int m = 0; m < args->mThread; m++)
+	{
+		int k = args->clusterAssignments[args->mStart + m];	// * get the cluster which point m belong to.
+		for (int n = 0; n < args->N; n++)
+		{
+			args->clusterCentroids[k * args->N + n] += args->data[(args->mStart + m) * args->N + n];
+		}
+		counts[k]++;
+	}
+
+}
+
+
+void computeCentroidsThread(WorkerArgs *const workArgsList, const int &numThread)
+{
+	WorkerArgs *args = &workArgsList[0];
 	int *counts = new int[args->K];	   // * (K) how many points assigned to each cluster.
 
-	// Zero things out
+	// give counts and clear clusterCentroids
 	for (int k = 0; k < args->K; k++)
 	{
 		counts[k] = 0;
@@ -115,16 +155,16 @@ void computeCentroids(WorkerArgs *const args)
 		}
 	}
 
-	// Sum up contributions from assigned examples
-	for (int m = 0; m < args->M; m++)
+	std::thread workers[numThread];
+	for (int i = 1; i < numThread; ++i)
 	{
-		int k = args->clusterAssignments[m];	// * get the cluster which point m belong to.
-		for (int n = 0; n < args->N; n++)
-		{
-			args->clusterCentroids[k * args->N + n] +=
-				args->data[m * args->N + n];
-		}
-		counts[k]++;
+		workers[i] = std::thread(computeCentroids, &workArgsList[i], counts);
+	}
+	computeCentroids(&workArgsList[0], counts);
+
+	for (int i = 1; i < numThread; ++i)
+	{
+		workers[i].join();
 	}
 
 	// Compute means
@@ -140,11 +180,25 @@ void computeCentroids(WorkerArgs *const args)
 	free(counts);
 }
 
+
 /**
  * Computes the per-cluster cost. Used to check if the algorithm has converged.
  */
-void computeCost(WorkerArgs *const args)
+void computeCost(WorkerArgs *const args, double *accum)
 {
+	// Sum cost for all data points assigned to centroid
+	for (int m = 0; m < args->mThread; m++)
+	{
+		int k = args->clusterAssignments[args->mStart + m];
+		accum[k] += dist(&args->data[(args->mStart + m) * args->N],
+						 &args->clusterCentroids[k * args->N], args->N);
+	}
+}
+
+
+void computeCostThread(WorkerArgs *const workArgsList, const int &numThread)
+{
+	WorkerArgs *args = &workArgsList[0];
 	double *accum = new double[args->K];
 
 	// Zero things out
@@ -153,12 +207,16 @@ void computeCost(WorkerArgs *const args)
 		accum[k] = 0.0;
 	}
 
-	// Sum cost for all data points assigned to centroid
-	for (int m = 0; m < args->M; m++)
+	std::thread workers[numThread];
+	for (int i = 1; i < numThread; ++i)
 	{
-		int k = args->clusterAssignments[m];
-		accum[k] += dist(&args->data[m * args->N],
-						 &args->clusterCentroids[k * args->N], args->N);
+		workers[i] = std::thread(computeCost, &workArgsList[i], accum);
+	}
+	computeCost(&workArgsList[0], accum);
+
+	for (int i = 1; i < numThread; ++i)
+	{
+		workers[i].join();
 	}
 
 	// Update costs
@@ -169,6 +227,15 @@ void computeCost(WorkerArgs *const args)
 
 	free(accum);
 }
+
+
+void workerThreadStart(WorkerArgs *const args, const int &numThread)
+{
+	computeAssignmentsThread(args, numThread);
+	computeCentroidsThread(args, numThread);
+	computeCostThread(args, numThread);
+}
+
 
 /**
  * Computes the K-Means algorithm, using std::thread to parallelize the work.
@@ -209,6 +276,27 @@ void kMeansThread(double *data, double *clusterCentroids, int *clusterAssignment
 	args.N = N;
 	args.K = K;
 
+	int numThread = 4;
+	int mThread = M / numThread;
+	WorkerArgs workArgsList[numThread];
+	std::thread workers[numThread];
+
+	for (int i = 0; i < numThread; ++i)
+	{
+		workArgsList[i].data = data;
+		workArgsList[i].clusterCentroids = clusterCentroids;
+		workArgsList[i].clusterAssignments = clusterAssignments;
+		workArgsList[i].currCost = currCost;
+		workArgsList[i].M = M;
+		workArgsList[i].N = N;
+		workArgsList[i].K = K;
+		workArgsList[i].start = 0;
+		workArgsList[i].end = K;
+		workArgsList[i].threadIndex = i;
+		workArgsList[i].mStart = i * mThread;
+		workArgsList[i].mEnd = i * mThread + mThread;
+	}
+
 	// Initialize arrays to track cost
 	for (int k = 0; k < K; k++)
 	{
@@ -227,12 +315,19 @@ void kMeansThread(double *data, double *clusterCentroids, int *clusterAssignment
 		}
 
 		// Setup args struct
-		args.start = 0;
-		args.end = K;
+		// args.start = 0;
+		// args.end = K;
 
-		computeAssignments(&args);
-		computeCentroids(&args);
-		computeCost(&args);
+		// double t1 = CycleTimer::currentSeconds();
+		// computeAssignments(&args);
+		// double t2 = CycleTimer::currentSeconds();
+		// computeCentroids(&args);
+		// double t3 = CycleTimer::currentSeconds();
+		// computeCost(&args);
+		// double t4 = CycleTimer::currentSeconds();
+		// printf("sp1 %.3f ms, sp2 %.3f ms, sp3 %.3f ms, total %.3f ms\n", t2-t1, t3-t2, t4-t3, t4-t1);
+
+		workerThreadStart(workArgsList, numThread);
 
 		iter++;
 	}
