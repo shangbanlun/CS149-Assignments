@@ -1,0 +1,9 @@
+*.ppm
+objs
+*.swp
+build/
+bin/
+*.png
+.vscode/
+data/
+figs/
