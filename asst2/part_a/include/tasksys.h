@@ -2,6 +2,9 @@
 #define _TASKSYS_H
 
 #include "itasksys.h"
+#include <thread>
+#include <mutex>
+#include <condition_variable>
 
 /*
  * TaskSystemSerial: This class is the student's implementation of a
@@ -27,6 +30,7 @@ class TaskSystemSerial: public ITaskSystem {
  */
 class TaskSystemParallelSpawn: public ITaskSystem {
     public:
+        int num_threads;
         TaskSystemParallelSpawn(int num_threads);
         ~TaskSystemParallelSpawn();
         const char* name();
@@ -42,8 +46,31 @@ class TaskSystemParallelSpawn: public ITaskSystem {
  * thread pool. See definition of ITaskSystem in itasksys.h for
  * documentation of the ITaskSystem interface.
  */
+class ThreadState {
+    public:
+        std::condition_variable cv;
+        std::mutex lock;
+        int taskID;
+        int num_total_tasks;
+        IRunnable* runnable;
+        int numWaitingThreads;
+        bool done;
+        ThreadState() {
+            // this->cv = std::condition_variable();
+            // this->lock = std::mutex();
+        }
+        ~ThreadState() {
+            // delete this->cv;
+            // delete this->lock;
+        }
+};
+
 class TaskSystemParallelThreadPoolSpinning: public ITaskSystem {
     public:
+        int num_threads;
+        std::thread *workers;
+        ThreadState* threadState;
+
         TaskSystemParallelThreadPoolSpinning(int num_threads);
         ~TaskSystemParallelThreadPoolSpinning();
         const char* name();
@@ -61,6 +88,10 @@ class TaskSystemParallelThreadPoolSpinning: public ITaskSystem {
  */
 class TaskSystemParallelThreadPoolSleeping: public ITaskSystem {
     public:
+        int num_threads;
+        std::thread *workers;
+        ThreadState* threadState;
+
         TaskSystemParallelThreadPoolSleeping(int num_threads);
         ~TaskSystemParallelThreadPoolSleeping();
         const char* name();
