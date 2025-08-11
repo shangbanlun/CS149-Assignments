@@ -136,6 +136,6 @@ void condition_variable_example() {
 
 
 int main(int argc, char** argv) {
-   mutex_example();
+//    mutex_example();
    condition_variable_example();
 }

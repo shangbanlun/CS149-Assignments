@@ -120,19 +120,27 @@ const char* TaskSystemParallelThreadPoolSpinning::name() {
     return "Parallel + Thread Pool + Spin";
 }
 
-void threadPoolSpinningWorkerStart(ThreadState* threadState, int i){
+void threadPoolSpinningWorkerStart(ThreadState* threadState){
     while (true)
     {
+        threadState->lock.lock();
+        threadState->numWaitingThreads += 1;
+        threadState->lock.unlock();
         while (true) {
             if (threadState->num_total_tasks != -1) break;
         }
-        if (threadState->done) break;
+        while (true) {
+            if (threadState->done) break;
+        }            
+        threadState->lock.lock();
+        threadState->numWaitingThreads -= 1;
+        threadState->lock.unlock();
+
         int i;
-        std::unique_lock<std::mutex> lk(threadState->lock);
         while (true)
         {
             threadState->lock.lock();
-            i = ++(threadState->taskID);
+            i = (threadState->taskID)++;
             threadState->lock.unlock();
             
             if (i >= threadState->num_total_tasks) break;
@@ -153,16 +161,17 @@ TaskSystemParallelThreadPoolSpinning::TaskSystemParallelThreadPoolSpinning(int n
     this->num_threads = num_threads;
     this->workers = new std::thread[num_threads];
     this->threadState = new ThreadState();
+    this->threadState->numWaitingThreads = 0;
     this->threadState->done = false;
 
     for (int i = 1; i < this->num_threads; i++) {
-        this->workers[i] = std::thread(threadPoolSpinningWorkerStart, this->threadState, i);
+        this->workers[i] = std::thread(threadPoolSpinningWorkerStart, this->threadState);
     }
 }
 
 TaskSystemParallelThreadPoolSpinning::~TaskSystemParallelThreadPoolSpinning() {
     this->threadState->done = true;
-    this->threadState->cv.notify_all();
+    this->threadState->num_total_tasks = 0;
     for (int i = 1; i < this->num_threads; i++) {
         this->workers[i].join();
     }
@@ -178,23 +187,26 @@ void TaskSystemParallelThreadPoolSpinning::run(IRunnable* runnable, int num_tota
     // tasks sequentially on the calling thread.
     //
 
-    this->threadState->taskID = -1;
+    this->threadState->taskID = 0;
     this->threadState->num_total_tasks = num_total_tasks;
     this->threadState->runnable = runnable;
 
-    this->threadState->cv.notify_all();
-
     int i;
-    std::unique_lock<std::mutex> lk(threadState->lock);
     while (true)
     {
-        i = ++(threadState->taskID);
-        lk.unlock();
+        this->threadState->lock.lock();
+        i = (threadState->taskID)++;
+        this->threadState->lock.unlock();
         
         if (i >= threadState->num_total_tasks) break;
         threadState->runnable->runTask(i, threadState->num_total_tasks);
+    }
 
-        lk.lock();
+
+    while (true){
+        if (this->threadState->numWaitingThreads == this->num_threads - 1) {
+            return;
+        }
     }
 }
 
